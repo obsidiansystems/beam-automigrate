@@ -16,7 +16,6 @@ import Data.Bifunctor
 import Data.Kind
 import qualified Data.List as L
 import qualified Data.List.NonEmpty as NE
-import qualified Data.Map.Lazy as ML
 import qualified Data.Map.Strict as M
 import Data.Proxy
 import Data.Typeable (TypeRep, Typeable, typeRep)
@@ -775,8 +774,7 @@ instance
 --
 -- The classes below derive the same 'Schema' in time linear in the number of tables and fields:
 --
--- 1. 'GTableIndex' folds the database record once into an 'FkIndex', which maps the 'TypeRep' of
---    each table type to its name and primary-key columns.
+-- 1. 'GTableIndex' groups candidate table names and primary-key columns by 'TypeRep' in an 'FkIndex'.
 -- 2. 'GIndexedTables' and 'GIndexedTableEntry' assemble each table on its own with
 --    'mkTableEntryWithInferredFks', where 'GIndexedFks' walks only that table's 'TableSchema' and
 --    resolves each 'PrimaryKey' field by one 'M.lookup' in the index.
@@ -786,44 +784,25 @@ instance
 -- duplicate tables, sequences, columns and enums are rejected by the same functions in the same
 -- order, so both paths return the same 'Either'.
 --
--- A foreign key whose target table is missing, or whose target table type occurs more than once,
--- is a type error in the generic path ('LookupFailed', 'LookupAmbiguous'). Here it is a call to
--- 'error' when that table's constraints are evaluated.
+-- Report missing or ambiguous target types through 'Left' during indexed derivation.
+-- The generic path continues to reject these cases at compile time.
 
--- | For each table type in a database: the table name and the names of its primary-key columns.
---
--- The values are lazy. A table type that occurs more than once maps to an 'error' that is raised only
--- when a foreign key refers to that type, so a database with a repeated table type that nothing
--- refers to is accepted, as it is by 'GTableLookupSettings'.
-type FkIndex = M.Map TypeRep (TableName, [ColumnName])
+-- | Retain all candidate tables so lookup can report ambiguity without throwing an exception.
+-- Repeated table types remain valid when no foreign key refers to them.
+type FkIndex = M.Map TypeRep (NE.NonEmpty (TableName, [ColumnName]))
 
--- | Build an 'FkIndex' from the entries that 'GTableIndex' collects.
+-- | Group candidate tables by type for foreign key lookup.
 fkIndexFromEntries :: [(TypeRep, (TableName, [ColumnName]))] -> FkIndex
-fkIndexFromEntries entries = ML.mapWithKey resolve grouped
-  where
-    grouped :: ML.Map TypeRep [(TableName, [ColumnName])]
-    grouped = ML.fromListWith (flip (<>)) [(rep, [entry]) | (rep, entry) <- entries]
+fkIndexFromEntries entries =
+  M.fromListWith (<>) [(rep, entry NE.:| []) | (rep, entry) <- entries]
 
-    resolve _ [entry] = entry
-    resolve rep many =
-      error $
-        "beam-automigrate: cannot derive a foreign key to table type "
-          <> show rep
-          <> ", because the database contains it more than once (tables "
-          <> show (map fst many)
-          <> "). Disable FK discovery for the referencing tables with 'UserDefinedFk' and declare "
-          <> "their foreign keys with 'foreignKeyOnPk'."
-
--- | Look up the target of a foreign key in the index.
-lookupFkTarget :: TypeRep -> FkIndex -> (TableName, [ColumnName])
-lookupFkTarget rep idx =
+-- | Resolve a foreign key target or report its lookup failure with the local table.
+lookupFkTarget :: TableName -> TypeRep -> FkIndex -> Either [ValidationFailed] (TableName, [ColumnName])
+lookupFkTarget localTable rep idx =
   case M.lookup rep idx of
-    Just target -> target
-    Nothing ->
-      error $
-        "beam-automigrate: cannot derive a foreign key to table type "
-          <> show rep
-          <> ", because the database does not contain a table of that type."
+    Nothing -> Left [MissingForeignKeyTarget localTable rep]
+    Just (target NE.:| []) -> Right target
+    Just targets -> Left [AmbiguousForeignKeyTarget localTable rep (map fst (NE.toList targets))]
 
 -- | Collect one 'FkIndex' entry for each table of a database, in one pass over its 'Rep'.
 class GTableIndex (x :: Type -> Type) where
@@ -1019,6 +998,6 @@ instance
   ) =>
   GIndexedFks (S1 m (K1 R (PrimaryKey tbl f)))
   where
-  gIndexedFks idx localTable (M1 (K1 e)) =
-    let (reftname, remoteCols) = lookupFkTarget (typeRep (Proxy @tbl)) idx
-     in discoveredForeignKey localTable (map ColumnName (gOrderedColumnNames (from e))) reftname remoteCols
+  gIndexedFks idx localTable (M1 (K1 e)) = do
+    (reftname, remoteCols) <- lookupFkTarget localTable (typeRep (Proxy @tbl)) idx
+    discoveredForeignKey localTable (map ColumnName (gOrderedColumnNames (from e))) reftname remoteCols

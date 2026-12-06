@@ -35,6 +35,7 @@ import Data.Monoid
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Typeable (TypeRep)
 import Database.Beam.AutoMigrate.Diff
 import Database.Beam.AutoMigrate.Types
 import Database.Beam.AutoMigrate.Util (canonicalizeForeignKeyPairs, isValidIdentifier)
@@ -137,6 +138,10 @@ data ValidationFailed
   | InvalidTableName TableName Reason
   | InvalidSequence SequenceName Reason
   | InvalidForeignKeyDeclaration TableName TableName Reason
+  | -- | Identify a reference whose target table type is absent from the database.
+    MissingForeignKeyTarget TableName TypeRep
+  | -- | Identify a reference whose target type matches multiple tables.
+    AmbiguousForeignKeyTarget TableName TypeRep [TableName]
   deriving (Show, Eq)
 
 --

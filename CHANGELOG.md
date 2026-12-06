@@ -2,6 +2,11 @@
 
 ## 0.2.0.0
 
+* **Breaking error-handling change:** `fromAnnotatedDbSettingsIndexed` returns missing and ambiguous target failures through `Left` instead of throwing `ErrorCall`.
+  Handle `MissingForeignKeyTarget` and `AmbiguousForeignKeyTarget` in exhaustive matches on `ValidationFailed`.
+  Both errors identify the local table and target type. Ambiguity errors also list candidate tables.
+  Repeated table types remain valid when no foreign key refers to them.
+  Direct users of `FkIndex` must handle non-empty candidate lists. `lookupFkTarget` now requires the local table and returns `Either`.
 * **Breaking behavior change:** `foreignKeyOnPk` replaces inferred foreign keys for the same local columns.
   The declared `ON DELETE` and `ON UPDATE` actions replace the inferred `NO ACTION` actions.
   This extends the manual-override fix contributed in [#69](https://github.com/obsidiansystems/beam-automigrate/pull/69).
